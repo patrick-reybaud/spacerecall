@@ -1,5 +1,7 @@
 # SpaceRecall
 
+<img src="Resources/AppIcon-1024.png" alt="Icône de SpaceRecall" width="160">
+
 Petite application de barre des menus pour macOS qui remet chaque fenêtre sur son écran **et sur son bureau
 (Space)** après une mise en veille, un verrouillage ou une reconnexion des écrans.
 
@@ -58,7 +60,13 @@ Par `defaults write local.spacerecall.SpaceRecall <clé> …` :
 swift test                      # tests du planificateur
 scripts/build-app.sh            # produit dist/SpaceRecall.app, signée
 SIGN_IDENTITY="Mon certificat" scripts/build-app.sh
+scripts/render-icon.sh          # aperçu PNG de l'icône
 ```
+
+L'icône est un document Icon Composer (`Resources/AppIcon.icon`, calques SVG dans `Assets/`) : apparences claire,
+sombre, teintée et transparente de macOS 26 et suivants. `actool` la compile au build en `Assets.car`, avec un
+`AppIcon.icns` de secours pour macOS 14 et 15. Après modification dans Icon Composer, `scripts/render-icon.sh`
+régénère l'aperçu `Resources/AppIcon-1024.png`.
 
 Une identité de signature stable conserve l'autorisation d'accessibilité d'une compilation à l'autre ; la signature
 ad hoc fonctionne mais macOS redemande l'autorisation après chaque build.
