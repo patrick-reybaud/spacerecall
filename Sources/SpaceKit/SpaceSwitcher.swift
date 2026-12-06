@@ -12,6 +12,8 @@ public enum SpaceSwitcher {
         public var steps: Int
         public var elapsed: TimeInterval
         public var detail: String
+        /// Set when real user input stopped the switch: the whole plan must stop, not just this desktop.
+        public var interruption: String? = nil
         public var description: String { "\(ok ? "OK" : "FAILED") steps=\(steps) \(Int(elapsed * 1000))ms \(detail)" }
     }
 
@@ -55,7 +57,8 @@ public enum SpaceSwitcher {
             let maxSteps = order.count + 2
             while cur != sid && steps < maxSteps {
                 if let why = userActivity() {
-                    return SwitchResult(ok: false, steps: steps, elapsed: Date().timeIntervalSince(t0), detail: "interrupted: \(why)")
+                    return SwitchResult(ok: false, steps: steps, elapsed: Date().timeIntervalSince(t0),
+                                        detail: tr("interrompue : \(why)", "interrupted: \(why)"), interruption: why)
                 }
                 guard let ci = order.firstIndex(of: cur), let ti = order.firstIndex(of: sid) else { break }
                 postCtrl(ti > ci ? kVK_RightArrow : kVK_LeftArrow)
@@ -68,12 +71,13 @@ public enum SpaceSwitcher {
                 }
                 if now == cur {
                     return SwitchResult(ok: false, steps: steps, elapsed: Date().timeIntervalSince(t0),
-                                        detail: "shortcut had no effect on display \(displayInfo.name) (still \(cur))")
+                                        detail: tr("le raccourci n’a eu aucun effet sur l’écran \(displayInfo.name) (toujours \(cur))",
+                                                   "shortcut had no effect on display \(displayInfo.name) (still \(cur))"))
                 }
                 cur = now
             }
             let ok = currentSpace(displayUUID: disp.displayUUID) == sid
-            return SwitchResult(ok: ok, steps: steps, elapsed: Date().timeIntervalSince(t0), detail: ok ? "" : "ended on \(cur)")
+            return SwitchResult(ok: ok, steps: steps, elapsed: Date().timeIntervalSince(t0), detail: ok ? "" : tr("arrêt sur \(cur)", "ended on \(cur)"))
         }
     }
 
@@ -84,12 +88,13 @@ public enum SpaceSwitcher {
     public static func userActivity(window: TimeInterval = 0.4) -> String? {
         let flags = CGEventSource.flagsState(.hidSystemState)  // hardware only: our synthetic events use a private source
         let held: CGEventFlags = [.maskShift, .maskAlternate, .maskCommand, .maskControl]
-        if !flags.intersection(held).isEmpty { return "modifier key held" }
+        if !flags.intersection(held).isEmpty { return tr("touche de modification enfoncée", "modifier key held") }
         let sinceOwn = Date().timeIntervalSince(lastOwnPost)
-        for (type, label) in [(CGEventType.keyDown, "keyboard"), (.leftMouseDown, "click"), (.rightMouseDown, "click"),
-                              (.leftMouseDragged, "drag"), (.scrollWheel, "scroll")] {
+        for (type, fr, en) in [(CGEventType.keyDown, "frappe au clavier", "keyboard input"), (.leftMouseDown, "clic", "click"),
+                               (.rightMouseDown, "clic", "click"), (.leftMouseDragged, "glissement à la souris", "mouse drag"),
+                               (.scrollWheel, "défilement", "scrolling")] {
             let age = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
-            if age < window && age < sinceOwn { return "user \(label) input" }
+            if age < window && age < sinceOwn { return tr(fr, en) }
         }
         return nil
     }

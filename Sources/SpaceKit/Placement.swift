@@ -108,10 +108,10 @@ public enum Placement {
         // 1. Diff: skip windows already where they belong.
         var todo: [WindowSnapshot] = []
         for t in targets {
-            guard let s = liveState(t.windowID) else { results.append(.init(windowID: t.windowID, status: .failed, reason: "window no longer exists")); continue }
+            guard let s = liveState(t.windowID) else { results.append(.init(windowID: t.windowID, status: .failed, reason: tr("la fenêtre n’existe plus", "window no longer exists"))); continue }
             guard inv.contains(where: { $0.displayUUID == t.displayUUID && $0.spaces.contains { $0.id == t.spaceID } }),
                   displays.contains(where: { $0.uuid == t.displayUUID }) else {
-                results.append(.init(windowID: t.windowID, status: .failed, reason: "target display or desktop unavailable")); continue
+                results.append(.init(windowID: t.windowID, status: .failed, reason: tr("écran ou bureau de destination indisponible", "target display or desktop unavailable"))); continue
             }
             if s.spaces == [t.spaceID] && close(s.frame, t.frame) {
                 results.append(.init(windowID: t.windowID, status: .alreadyInPlace, reason: ""))
@@ -128,7 +128,7 @@ public enum Placement {
         for (sid, group) in groups {
             if abortReason == nil { abortReason = shouldContinue() }
             if let why = abortReason {
-                for t in group { results.append(.init(windowID: t.windowID, status: .skipped, reason: "plan interrupted: \(why)")) }
+                for t in group { results.append(.init(windowID: t.windowID, status: .skipped, reason: tr("restauration interrompue : \(why)", "restore interrupted: \(why)"))) }
                 continue
             }
             let uuid = group[0].displayUUID
@@ -137,22 +137,23 @@ public enum Placement {
                 let sw = try SpaceSwitcher.switchTo(space: sid)
                 log("show desktop \(sid): \(sw)")
                 if !sw.ok {
-                    if sw.detail.hasPrefix("interrupted") { abortReason = sw.detail }
-                    for t in group { results.append(.init(windowID: t.windowID, status: abortReason == nil ? .failed : .skipped,
-                                                          reason: "could not show target desktop: \(sw.detail)")) }
+                    abortReason = sw.interruption
+                    let reason = sw.interruption.map { tr("restauration interrompue : \($0)", "restore interrupted: \($0)") }
+                        ?? tr("impossible d’afficher le bureau de destination : \(sw.detail)", "could not show the target desktop: \(sw.detail)")
+                    for t in group { results.append(.init(windowID: t.windowID, status: abortReason == nil ? .failed : .skipped, reason: reason)) }
                     continue
                 }
             }
             for t in group {
                 if abortReason == nil { abortReason = shouldContinue() }
-                if let why = abortReason { results.append(.init(windowID: t.windowID, status: .skipped, reason: "plan interrupted: \(why)")); continue }
+                if let why = abortReason { results.append(.init(windowID: t.windowID, status: .skipped, reason: tr("restauration interrompue : \(why)", "restore interrupted: \(why)"))); continue }
                 guard let el = elements[t.windowID] else {
-                    results.append(.init(windowID: t.windowID, status: .failed, reason: "window not reachable via Accessibility")); continue
+                    results.append(.init(windowID: t.windowID, status: .failed, reason: tr("fenêtre inaccessible par l’API d’accessibilité", "window not reachable through Accessibility"))); continue
                 }
                 // The user's latest action wins: a window moved since planning is left alone.
                 if let before = planState[t.windowID], let now = liveState(t.windowID),
                    now.spaces != before.spaces || !close(now.frame, before.frame) {
-                    results.append(.init(windowID: t.windowID, status: .skipped, reason: "moved by the user during restore")); continue
+                    results.append(.init(windowID: t.windowID, status: .skipped, reason: tr("déplacée par l’utilisateur pendant la restauration", "moved by the user during the restore"))); continue
                 }
                 // An AX move only changes the Space when the window changes display. If the window
                 // already sits on the target display (wrong desktop), bounce it via another display first.
@@ -175,9 +176,9 @@ public enum Placement {
                     return last.spaces == [t.spaceID] && close(last.frame, t.frame)
                 }
                 if last.spaces != [t.spaceID] {
-                    results.append(.init(windowID: t.windowID, status: .failed, reason: "landed on desktop \(last.spaces) instead of \(t.spaceID)"))
+                    results.append(.init(windowID: t.windowID, status: .failed, reason: tr("arrivée sur le bureau \(last.spaces) au lieu de \(t.spaceID)", "landed on desktop \(last.spaces) instead of \(t.spaceID)")))
                 } else if !close(last.frame, t.frame) {
-                    results.append(.init(windowID: t.windowID, status: .failed, reason: "right desktop, geometry \(fmt(last.frame)) ≠ \(fmt(t.frame))"))
+                    results.append(.init(windowID: t.windowID, status: .failed, reason: tr("bon bureau, géométrie \(fmt(last.frame)) ≠ \(fmt(t.frame))", "right desktop, geometry \(fmt(last.frame)) ≠ \(fmt(t.frame))")))
                 } else {
                     results.append(.init(windowID: t.windowID, status: .verified, reason: ""))
                     planState[t.windowID] = last
@@ -200,7 +201,7 @@ public enum Placement {
         results = results.map { r in
             guard r.status == .verified, let t = targets.first(where: { $0.windowID == r.windowID }), let s = liveState(r.windowID) else { return r }
             return s.spaces == [t.spaceID] && close(s.frame, t.frame) ? r
-                : .init(windowID: r.windowID, status: .failed, reason: "moved after verification: \(s.spaces) \(fmt(s.frame))")
+                : .init(windowID: r.windowID, status: .failed, reason: tr("déplacée après vérification : \(s.spaces) \(fmt(s.frame))", "moved after verification: \(s.spaces) \(fmt(s.frame))"))
         }
         let viewsOK = savedCurrent.allSatisfy { SpaceSwitcher.currentSpace(displayUUID: $0.key) == $0.value }
         log("views restored=\(viewsOK) front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-") total=\(Int(Date().timeIntervalSince(t0) * 1000))ms")

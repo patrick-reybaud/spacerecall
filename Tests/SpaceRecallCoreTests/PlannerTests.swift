@@ -52,6 +52,10 @@ private func scattered(_ live: LiveState, titles: [UInt32: String]? = nil, ids: 
 }
 
 final class PlannerTests: XCTestCase {
+    // The assertions below quote the French wording; the English one is checked in LocalizationTests.
+    override func setUp() { L10n.override = .fr }
+    override func tearDown() { L10n.override = nil }
+
     func testRecallsExactDesktopsIncludingHiddenOnes() {
         let before = Capture.layout(from: referenceLive())
         let plan = Planner.plan(before, live: scattered(referenceLive()), mode: .incident)
@@ -187,5 +191,46 @@ final class PlannerTests: XCTestCase {
     func testProjectMarker() {
         XCTAssertEqual(Titles.projectMarker("Restauration fenêtres et… — Workspace_SpaceRecall"), "Workspace_SpaceRecall")
         XCTAssertNil(Titles.projectMarker("Sans titre"))
+    }
+}
+
+final class LocalizationTests: XCTestCase {
+    override func tearDown() { L10n.override = nil }
+
+    /// French when the preferred languages lead to French, English for anything else.
+    func testLanguageFollowsSystemPreferences() {
+        XCTAssertEqual(L10n.resolve(["fr-FR", "en-FR"]), .fr)
+        XCTAssertEqual(L10n.resolve(["fr-CA"]), .fr)
+        XCTAssertEqual(L10n.resolve(["en-US", "fr-FR"]), .en)
+        XCTAssertEqual(L10n.resolve(["de-DE"]), .en)
+        XCTAssertEqual(L10n.resolve(["ja-JP", "es-ES"]), .en)
+        XCTAssertEqual(L10n.resolve([]), .en)
+    }
+
+    func testEnglishWording() {
+        L10n.override = .en
+        let a = Capture.aliases(for: referenceLive().displays)
+        XCTAssertEqual(a["sn:X2500000001"], "27R83U left")
+        XCTAssertEqual(a["sn:X2600000002"], "27R83U right")
+
+        let before = Capture.layout(from: referenceLive())
+        var after = referenceLive()
+        after.spaces[0] = desktops("MB-UUID", [(5, "mb1"), (12, "mb2"), (1243, "l1")], current: 12)
+        after.spaces[1] = desktops("L-UUID", [(44, "l2")], current: 44)
+        let plan = Planner.plan(before, live: after, mode: .incident)
+        let issue = plan.issues.first { $0.windowID == 18491 }
+        XCTAssertEqual(issue?.reason, "macOS moved its desktop to MacBook · desktop 3")
+        XCTAssertEqual(issue?.help?.contains("Mission Control"), true)
+        XCTAssertFalse(plan.summary.contains("fenêtre"))
+    }
+
+    func testFrenchAndEnglishPlurals() {
+        var plan = Plan(mode: .full)
+        L10n.override = .en
+        XCTAssertEqual(plan.summary, "Nothing to move")
+        plan.alreadyInPlace = 2
+        XCTAssertEqual(plan.summary, "Nothing to move · 2 already in place")
+        L10n.override = .fr
+        XCTAssertEqual(plan.summary, "Aucun déplacement nécessaire · 2 déjà en place")
     }
 }

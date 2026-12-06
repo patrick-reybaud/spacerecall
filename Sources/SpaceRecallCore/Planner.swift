@@ -49,9 +49,10 @@ public struct Plan {
 
     public var summary: String {
         var parts: [String] = []
-        parts.append(moves.isEmpty ? "Aucun déplacement nécessaire" : "\(moves.count) fenêtre\(moves.count > 1 ? "s" : "") à replacer")
-        if alreadyInPlace > 0 { parts.append("\(alreadyInPlace) déjà en place") }
-        if !issues.isEmpty { parts.append("\(issues.count) non traitée\(issues.count > 1 ? "s" : "")") }
+        parts.append(moves.isEmpty ? tr("Aucun déplacement nécessaire", "Nothing to move")
+                     : tr("\(moves.count) fenêtre\(moves.count > 1 ? "s" : "") à replacer", "\(moves.count) window\(moves.count == 1 ? "" : "s") to put back"))
+        if alreadyInPlace > 0 { parts.append(tr("\(alreadyInPlace) déjà en place", "\(alreadyInPlace) already in place")) }
+        if !issues.isEmpty { parts.append(tr("\(issues.count) non traitée\(issues.count > 1 ? "s" : "")", "\(issues.count) left alone")) }
         return parts.joined(separator: " · ")
     }
 }
@@ -73,7 +74,7 @@ public enum Resolver {
 
     /// Space UUID → Space ID → rank (only when the display still has the same number of ordinary desktops).
     public static func space(_ ref: SpaceRef, on display: DisplayInfo, in live: LiveState) -> SpaceResolution {
-        guard let ds = live.spaces.first(where: { $0.displayUUID == display.uuid }) else { return .missing("bureaux de l’écran illisibles") }
+        guard let ds = live.spaces.first(where: { $0.displayUUID == display.uuid }) else { return .missing(tr("bureaux de l’écran illisibles", "cannot read this display’s desktops")) }
         let ordinary = ds.spaces.filter { $0.type == 0 }
         if let s = ordinary.first(where: { !ref.uuid.isEmpty && $0.uuid == ref.uuid }) { return .found(s.id, byRank: false) }
         if let s = ordinary.first(where: { $0.id == ref.id }) { return .found(s.id, byRank: false) }
@@ -82,7 +83,8 @@ public enum Resolver {
            let s = other.spaces.first(where: { $0.uuid == ref.uuid }) {
             return .movedToOtherDisplay(s.id)
         }
-        return .missing("bureau \(ref.rank) introuvable (\(ordinary.count) bureaux au lieu de \(ref.ordinaryCount))")
+        return .missing(tr("bureau \(ref.rank) introuvable (\(ordinary.count) bureaux au lieu de \(ref.ordinaryCount))",
+                           "desktop \(ref.rank) not found (\(ordinary.count) desktops instead of \(ref.ordinaryCount))"))
     }
 
     public enum WindowResolution { case found(LiveWindow, how: String), ambiguous(Int), missing }
@@ -140,9 +142,9 @@ public enum Planner {
     }
 
     public static func label(_ live: LiveState, space sid: UInt64, aliases: [String: String]) -> String {
-        guard let (d, s) = live.displayAndSpace(of: sid) else { return "bureau inconnu" }
+        guard let (d, s) = live.displayAndSpace(of: sid) else { return tr("bureau inconnu", "unknown desktop") }
         let name = aliases[LiveState.key(of: d)] ?? d.name
-        return s.type == 0 ? "\(name) · bureau \(s.ordinaryRank ?? 0)" : "\(name) · plein écran"
+        return s.type == 0 ? "\(name) · \(tr("bureau", "desktop")) \(s.ordinaryRank ?? 0)" : "\(name) · \(tr("plein écran", "full screen"))"
     }
 
     /// "Visual Studio Code — Workspace_X", "Safari « Mails — … »". Falls back on the live title when the relevé had none.
@@ -150,8 +152,11 @@ public enum Planner {
         let app = AppNames.name(bundleID: r.bundleID)
         let title = r.title ?? w?.title
         if let marker = r.projectMarker ?? Titles.projectMarker(title) { return "\(app) — \(marker)" }
-        if let t = title, !t.isEmpty { return "\(app) « \(t.count > 40 ? t.prefix(39) + "…" : Substring(t)) »" }
-        return "\(app) (fenêtre sans titre)"
+        if let t = title, !t.isEmpty {
+            let short = t.count > 40 ? t.prefix(39) + "…" : Substring(t)
+            return tr("\(app) « \(short) »", "\(app) “\(short)”")
+        }
+        return "\(app) (\(tr("fenêtre sans titre", "untitled window")))"
     }
 
     public static func plan(_ layout: Layout, live: LiveState, mode: PlanMode, exclude: Set<String> = []) -> Plan {
@@ -166,8 +171,9 @@ public enum Planner {
         for r in records {
             guard case .found(let w, let how)? = resolved[r.windowID] else {
                 if case .ambiguous(let n)? = resolved[r.windowID] {
-                    plan.issues.append(PlanIssue(label: windowLabel(r), reason: "\(n) fenêtres équivalentes, aucune n’a été déplacée",
-                                                 help: "Plusieurs fenêtres ont le même titre : SpaceRecall ne devine pas laquelle va où. Replacez-les à la main puis enregistrez la disposition."))
+                    plan.issues.append(PlanIssue(label: windowLabel(r), reason: tr("\(n) fenêtres équivalentes, aucune n’a été déplacée", "\(n) equivalent windows, none was moved"),
+                                                 help: tr("Plusieurs fenêtres ont le même titre : SpaceRecall ne devine pas laquelle va où. Replacez-les à la main puis enregistrez la disposition.",
+                                                          "Several windows have the same title: SpaceRecall does not guess which one goes where. Put them back by hand, then save the layout.")))
                 }
                 // A missing window (closed since) is not an error worth surfacing on every wake.
                 continue
@@ -180,40 +186,50 @@ public enum Planner {
             let ref = layout.display(r.space.displayKey)
             let screenName = ref?.alias ?? "?"
             guard let d = Resolver.display(for: r.space.displayKey, ref: ref, in: live) else {
-                issue("écran \(screenName) absent"); continue
+                issue(tr("écran \(screenName) absent", "display \(screenName) missing")); continue
             }
             let sid: UInt64, byRank: Bool
             switch Resolver.space(r.space, on: d, in: live) {
             case .found(let s, let rank): sid = s; byRank = rank
             case .movedToOtherDisplay(let s):
                 let now = label(live, space: s, aliases: aliases)
-                issue("macOS a déplacé son bureau vers \(now)", """
+                issue(tr("macOS a déplacé son bureau vers \(now)", "macOS moved its desktop to \(now)"), tr("""
                     Pendant la reconnexion des écrans, macOS a déplacé le bureau entier de cette fenêtre de \(screenName) vers \(now). \
                     Seul Mission Control peut ramener un bureau sur un autre écran : ouvrez Mission Control, puis faites glisser \
                     la vignette « \(now) » vers la rangée de bureaux de \(screenName). La fenêtre suivra avec son bureau. \
                     Vous pouvez aussi déplacer simplement la fenêtre. L’avertissement disparaît dès qu’elle est revenue sur \(screenName).
-                    """)
+                    """, """
+                    While the displays were reconnecting, macOS moved this window’s whole desktop from \(screenName) to \(now). \
+                    Only Mission Control can bring a desktop back to another display: open Mission Control, then drag \
+                    the “\(now)” thumbnail to the row of desktops of \(screenName). The window follows its desktop. \
+                    You can also simply move the window. The warning goes away once it is back on \(screenName).
+                    """))
                 continue
             case .missing(let why):
-                issue(why, """
+                issue(why, tr("""
                     Le bureau d’origine de cette fenêtre n’existe plus sur \(screenName), ou le nombre de bureaux a changé : \
                     SpaceRecall ne devine pas lequel choisir. Placez la fenêtre sur le bon bureau, puis « Enregistrer la disposition ». \
                     L’avertissement disparaît dès qu’elle est revenue sur \(screenName).
-                    """)
+                    """, """
+                    This window’s original desktop no longer exists on \(screenName), or the number of desktops changed: \
+                    SpaceRecall does not guess which one to pick. Put the window on the right desktop, then choose “Save Layout”. \
+                    The warning goes away once it is back on \(screenName).
+                    """))
                 continue
             }
-            if w.appHidden { issue("application masquée"); continue }
-            if w.spaceIDs.count != 1 { issue(w.spaceIDs.isEmpty ? "minimisée ou sans bureau" : "sur plusieurs bureaux"); continue }
+            if w.appHidden { issue(tr("application masquée", "application hidden")); continue }
+            if w.spaceIDs.count != 1 { issue(w.spaceIDs.isEmpty ? tr("minimisée ou sans bureau", "minimised or on no desktop") : tr("sur plusieurs bureaux", "on several desktops")); continue }
             if let cur = w.spaceIDs.first, let (_, s) = live.displayAndSpace(of: cur), s.type != 0 {
-                issue("en plein écran (non pris en charge)"); continue
+                issue(tr("en plein écran (non pris en charge)", "full screen (not supported)")); continue
             }
             let frame = targetFrame(r, recorded: ref, on: d)
             let spaceOK = w.spaceIDs == [sid]
             let frameOK = Placement.close(w.frame, frame)
             if spaceOK && (mode == .incident || frameOK) { plan.alreadyInPlace += 1; continue }
             var notes: [String] = []
-            if !how.isEmpty && how != "session" { notes.append("retrouvée par \(how)") }
-            if byRank { notes.append("bureau retrouvé par son rang") }
+            if how == "projet" { notes.append(tr("retrouvée par projet", "matched by project")) }
+            if how == "titre" { notes.append(tr("retrouvée par titre", "matched by title")) }
+            if byRank { notes.append(tr("bureau retrouvé par son rang", "desktop matched by its rank")) }
             plan.moves.append(PlannedMove(
                 record: r, window: w,
                 target: WindowSnapshot(windowID: w.windowID, pid: w.pid, bundleID: w.bundleID, title: w.title,

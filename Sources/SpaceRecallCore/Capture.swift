@@ -42,7 +42,7 @@ public enum Capture {
         return LiveState(displays: displays, spaces: spaces, windows: windows)
     }
 
-    /// Default aliases: built-in → "MacBook"; externals left→right, with "gauche/droit" when two share a model.
+    /// Default aliases: built-in → "MacBook"; externals left→right, with "gauche/droit" ("left/right") when two share a model.
     public static func aliases(for displays: [DisplayInfo], overrides: [String: String] = [:]) -> [String: String] {
         var out: [String: String] = [:]
         let externals = displays.filter { !$0.isBuiltin }.sorted { $0.bounds.minX < $1.bounds.minX }
@@ -51,7 +51,7 @@ public enum Capture {
         for (_, group) in byModel {
             let base = group[0].name.replacingOccurrences(of: #" \(\d+\)$"#, with: "", options: .regularExpression)
             for (i, d) in group.enumerated() {
-                let pos = group.count == 2 ? (i == 0 ? " gauche" : " droit") : (group.count > 2 ? " \(i + 1)" : "")
+                let pos = group.count == 2 ? (i == 0 ? tr(" gauche", " left") : tr(" droit", " right")) : (group.count > 2 ? " \(i + 1)" : "")
                 out[LiveState.key(of: d)] = base + pos
             }
         }
@@ -69,11 +69,11 @@ public enum Capture {
         var unlocated: [UnlocatedWindow] = []
         for w in live.windows {
             func skip(_ why: String) { unlocated.append(UnlocatedWindow(windowID: w.windowID, bundleID: w.bundleID, title: w.title, reason: why)) }
-            if w.appHidden { skip("application masquée"); continue }
-            guard !w.spaceIDs.isEmpty else { skip("aucun bureau (minimisée ou fenêtre auxiliaire)"); continue }
-            guard w.spaceIDs.count == 1, let sid = w.spaceIDs.first else { skip("présente sur plusieurs bureaux"); continue }
-            guard let (d, s) = live.displayAndSpace(of: sid) else { skip("bureau inconnu"); continue }
-            guard s.type == 0, let rank = s.ordinaryRank else { skip("plein écran / Split View (non pris en charge)"); continue }
+            if w.appHidden { skip(tr("application masquée", "application hidden")); continue }
+            guard !w.spaceIDs.isEmpty else { skip(tr("aucun bureau (minimisée ou fenêtre auxiliaire)", "no desktop (minimised or helper window)")); continue }
+            guard w.spaceIDs.count == 1, let sid = w.spaceIDs.first else { skip(tr("présente sur plusieurs bureaux", "on several desktops")); continue }
+            guard let (d, s) = live.displayAndSpace(of: sid) else { skip(tr("bureau inconnu", "unknown desktop")); continue }
+            guard s.type == 0, let rank = s.ordinaryRank else { skip(tr("plein écran / Split View (non pris en charge)", "full screen / Split View (not supported)")); continue }
             let count = live.spaces.first { $0.displayUUID == d.uuid }?.spaces.filter { $0.type == 0 }.count ?? 0
             let key = LiveState.key(of: d)
             let rel = CGRect(x: w.frame.minX - d.visibleBounds.minX, y: w.frame.minY - d.visibleBounds.minY,

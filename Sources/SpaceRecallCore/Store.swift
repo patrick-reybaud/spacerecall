@@ -18,13 +18,13 @@ public final class Store {
 
     public func save<T: Encodable>(_ value: T, as name: String) {
         do { try enc.encode(value).write(to: dir.appendingPathComponent(name), options: .atomic) }
-        catch { Journal.shared.log("store", "écriture \(name) impossible : \(error)") }
+        catch { Journal.shared.log("store", tr("écriture \(name) impossible : \(error)", "cannot write \(name): \(error)")) }
     }
 
     public func load<T: Decodable>(_ type: T.Type, from name: String) -> T? {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent(name)) else { return nil }
         do { return try dec.decode(type, from: data) }
-        catch { Journal.shared.log("store", "lecture \(name) impossible : \(error)"); return nil }
+        catch { Journal.shared.log("store", tr("lecture \(name) impossible : \(error)", "cannot read \(name): \(error)")); return nil }
     }
 
     public func remove(_ name: String) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }

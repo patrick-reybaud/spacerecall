@@ -18,6 +18,7 @@ Fiche du projet : https://electro-crea.com/applications/spacerecall/
 - **Restauration** manuelle (menu ou raccourci ⌃⌥⌘R) ou automatique après veille, avec prévisualisation et annulation.
 - **Garde-fou** : une frappe, un clic ou un défilement pendant la restauration l'interrompt.
 - **Journal local** dans `~/Library/Logs/SpaceRecall/SpaceRecall.log`, titres de fenêtres masqués par défaut.
+- **Interface en français ou en anglais** selon la langue du système : français si macOS le préfère, anglais sinon.
 - Aucune connexion réseau, aucune télémétrie. Les données restent dans `~/Library/Application Support/SpaceRecall/`.
 
 ## Comment, sans désactiver SIP
@@ -63,13 +64,21 @@ SIGN_IDENTITY="Mon certificat" scripts/build-app.sh
 scripts/render-icon.sh          # aperçu PNG de l'icône
 ```
 
-L'icône est un document Icon Composer (`Resources/AppIcon.icon`, calques SVG dans `Assets/`) : apparences claire,
+L'icône est un document Icon Composer (`Resources/AppIcon.icon`, calques SVG dans `Assets/`), en aplats sans
+dégradé : apparences claire,
 sombre, teintée et transparente de macOS 26 et suivants. `actool` la compile au build en `Assets.car`, avec un
 `AppIcon.icns` de secours pour macOS 14 et 15. Après modification dans Icon Composer, `scripts/render-icon.sh`
 régénère l'aperçu `Resources/AppIcon-1024.png`.
 
 Une identité de signature stable conserve l'autorisation d'accessibilité d'une compilation à l'autre ; la signature
 ad hoc fonctionne mais macOS redemande l'autorisation après chaque build.
+
+## Langues
+
+Les textes sont écrits côte à côte dans le code, `tr("Enregistrer la disposition", "Save Layout")`, et choisis au
+lancement d'après les langues préférées du système (`Sources/SpaceKit/L10n.swift`). Le réglage de langue par
+application de macOS (Réglages Système → Général → Langue et région → Applications) est respecté. Le journal suit
+la même langue.
 
 ## Organisation
 

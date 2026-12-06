@@ -24,12 +24,17 @@ cp "$BIN" "$APP/Contents/MacOS/SpaceRecall"
 xcrun actool "$PWD/Resources/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" --platform macosx \
   --minimum-deployment-target 14.0 --app-icon AppIcon \
   --output-partial-info-plist "$(mktemp -d)/partial.plist" --output-format human-readable-text >/dev/null  # absolute paths: actool resolves relative ones wrongly
-VERSION=$(git describe --tags --always 2>/dev/null || echo 0.2)
+# Declaring both languages makes macOS localise its own strings (alert buttons…) and lists the app
+# under System Settings → Language & Region → Applications. The app's texts live in the code (tr("…", "…")).
+cp -R Resources/en.lproj Resources/fr.lproj "$APP/Contents/Resources/"
+VERSION=$(git describe --tags --always 2>/dev/null || echo 0.3)
 SHORT_VERSION=${${VERSION#v}%%-*}
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>fr</string></array>
   <key>CFBundleIdentifier</key><string>local.spacerecall.SpaceRecall</string>
   <key>CFBundleName</key><string>SpaceRecall</string>
   <key>CFBundleDisplayName</key><string>SpaceRecall</string>
@@ -41,7 +46,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSHumanReadableCopyright</key><string>© 2026 Patrick Reybaud, licence MIT</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Patrick Reybaud, MIT license</string>
 </dict></plist>
 PLIST
 codesign --force --options runtime --sign "$IDENTITY" "$APP"
