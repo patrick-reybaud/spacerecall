@@ -13,13 +13,31 @@ Fiche du projet : https://electro-crea.com/applications/spacerecall/
 
 ## Ce qu'elle fait
 
-- **Relevé continu** de la disposition, plus des profils enregistrés à la demande (« Enregistrer la disposition »).
+- **Relevé continu** de la disposition, plus des profils nommés enregistrés à la demande.
+- **Une disposition par configuration d'écrans** : le Mac seul, le Mac avec un écran, avec deux. Chaque ensemble
+  d'écrans a son relevé et ses profils, qui ne s'écrasent pas entre eux.
 - **Reconnaissance des écrans par leur numéro de série**, pas par l'UUID que macOS change parfois au rebranchement.
 - **Restauration** manuelle (menu ou raccourci ⌃⌥⌘R) ou automatique après veille, avec prévisualisation et annulation.
 - **Garde-fou** : une frappe, un clic ou un défilement pendant la restauration l'interrompt.
 - **Journal local** dans `~/Library/Logs/SpaceRecall/SpaceRecall.log`, titres de fenêtres masqués par défaut.
 - **Interface en français ou en anglais** selon la langue du système : français si macOS le préfère, anglais sinon.
 - Aucune connexion réseau, aucune télémétrie. Les données restent dans `~/Library/Application Support/SpaceRecall/`.
+
+## Configurations d'écrans et profils
+
+Une configuration est l'ensemble des écrans branchés. SpaceRecall tient un relevé continu par configuration et
+utilise seule celle qui correspond aux écrans présents.
+
+- **Enregistrer la disposition** met à jour le profil actif des écrans présents. S'il n'y en a pas, elle en crée un,
+  nommé d'après le nombre d'écrans (« 1 écran », « 3 écrans »).
+- **Dispositions → Enregistrer sous un nouveau nom…** ajoute un profil pour les mêmes écrans. Le sous-menu liste
+  tous les profils et permet de restaurer, renommer ou supprimer chacun. Un profil ne se restaure qu'avec les écrans
+  pour lesquels il a été enregistré ; le dernier enregistré ou restauré est le profil actif de sa configuration.
+- **Quand un écran est débranché ou ajouté**, la référence devient le dernier relevé fait avec les écrans présents,
+  à défaut leur profil actif. Les fenêtres sont replacées d'office si la restauration automatique est activée ;
+  sinon le menu indique combien de fenêtres sont à replacer.
+- Un écran absent n'est tenu pour débranché qu'après 20 s sans changement d'écran (`waitSeconds`), parce que les
+  écrans externes reviennent un par un au réveil. Rien ne bascule tant que les écrans sont en veille.
 
 ## Comment, sans désactiver SIP
 
@@ -33,8 +51,9 @@ d'origine. Une restauration fait donc défiler brièvement les bureaux concerné
 
 1. Télécharger `SpaceRecall-<version>.zip` depuis les [releases](https://github.com/patrick-reybaud/spacerecall/releases),
    décompresser, glisser `SpaceRecall.app` dans `Applications`.
-2. L'application n'est pas notariée par Apple : au premier lancement, clic droit → **Ouvrir**, ou
-   `xattr -dr com.apple.quarantine /Applications/SpaceRecall.app`.
+2. L'application n'est pas notariée par Apple et macOS la bloque au premier lancement : l'autoriser dans
+   **Réglages Système → Confidentialité et sécurité → Ouvrir quand même** (sur macOS 14, clic droit → **Ouvrir**
+   suffit), ou `xattr -dr com.apple.quarantine /Applications/SpaceRecall.app`.
 3. Autoriser SpaceRecall dans **Réglages Système → Confidentialité et sécurité → Accessibilité** (indispensable).
    L'enregistrement d'écran est facultatif ; il ne sert qu'à lire le titre de certaines fenêtres.
 4. Réglages Mission Control attendus : « Les écrans disposent d'espaces distincts » activé, « Réorganiser
@@ -50,7 +69,7 @@ Par `defaults write local.spacerecall.SpaceRecall <clé> …` :
 |---|---|---|
 | `hotKeyCode`, `hotKeyModifiers` | int | raccourci global (codes Carbon ; ⌃⌥⌘R par défaut) |
 | `stabilitySeconds` | float | durée de stabilité des écrans avant restauration (3 s) |
-| `waitSeconds` | float | attente maximale du retour des écrans (30 s) |
+| `waitSeconds` | float | délai sans changement d'écran avant de basculer sur la configuration des écrans restants (20 s) |
 | `excludedBundles` | tableau | identifiants d'applications à ne jamais déplacer |
 | `displayAliases` | dictionnaire | noms d'écrans affichés (`sn:<série>` → nom) |
 | `logTitles` | bool | écrire les titres de fenêtres en clair dans le journal |
@@ -58,7 +77,7 @@ Par `defaults write local.spacerecall.SpaceRecall <clé> …` :
 ## Construire
 
 ```sh
-swift test                      # tests du planificateur
+swift test                      # tests du planificateur et des configurations d'écrans
 scripts/build-app.sh            # produit dist/SpaceRecall.app, signée
 SIGN_IDENTITY="Mon certificat" scripts/build-app.sh
 scripts/render-icon.sh          # aperçu PNG de l'icône

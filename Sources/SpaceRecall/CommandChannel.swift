@@ -31,9 +31,10 @@ enum CommandChannel {
                     reply(t)
                 }
             case "save":
-                controller.saveLayout { l in
-                    reply(l.map { l in
-                        "saved \(l.windows.count) windows, \(l.unlocated.count) unlocated, displays \(l.displays.map { "\($0.alias)=\($0.key)" }.joined(separator: ", "))"
+                controller.saveLayout { p in
+                    reply(p.map { p in
+                        let l = p.layout
+                        return "saved “\(p.name)”: \(l.windows.count) windows, \(l.unlocated.count) unlocated, displays \(l.displays.map { "\($0.alias)=\($0.key)" }.joined(separator: ", "))"
                         + l.unlocated.map { "\nunlocated \($0.bundleID) : \($0.reason)" }.joined()
                     } ?? "save failed")
                 }

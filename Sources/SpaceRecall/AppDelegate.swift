@@ -87,15 +87,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let idle = controller.busy == nil && controller.phase != .restoring
         add(menu, tr("Enregistrer la disposition", "Save Layout"), #selector(saveLayout), enabled: idle && controller.axTrusted)
         let restore = add(menu, tr("Restaurer maintenant", "Restore Now"), #selector(restoreNow),
-                          enabled: idle && controller.axTrusted && (controller.activeProfile != nil || controller.preIncident != nil))
+                          enabled: idle && controller.axTrusted && controller.hasRestoreSource)
         let (key, mods) = HotKey.menuEquivalent
         restore.keyEquivalent = key
         restore.keyEquivalentModifierMask = mods
-        add(menu, tr("Prévisualiser la restauration…", "Preview Restore…"), #selector(preview), enabled: idle && (controller.activeProfile != nil || controller.preIncident != nil))
+        add(menu, tr("Prévisualiser la restauration…", "Preview Restore…"), #selector(preview), enabled: idle && controller.hasRestoreSource)
         add(menu, tr("Annuler la dernière restauration", "Undo Last Restore"), #selector(undo), enabled: idle && !controller.undoTargets.isEmpty)
         if controller.phase == .pending || controller.phase == .incident {
             add(menu, tr("Ignorer cet incident (garder la disposition actuelle)", "Ignore This Incident (Keep the Current Layout)"), #selector(ignoreIncident), enabled: idle)
         }
+        let layouts = NSMenuItem(title: tr("Dispositions", "Layouts"), action: nil, keyEquivalent: "")
+        layouts.submenu = layoutsMenu(idle: idle)
+        menu.addItem(layouts)
         menu.addItem(.separator())
 
         add(menu, tr("Restauration automatique après veille", "Restore Automatically After Sleep"), #selector(toggleAuto)).state = controller.autoRestore ? .on : .off
@@ -105,6 +108,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !controller.axTrusted { add(menu, tr("Autoriser l’accessibilité…", "Grant Accessibility Access…"), #selector(openAXSettings)) }
         add(menu, tr("Ouvrir le journal", "Open Log"), #selector(openLog))
         add(menu, tr("Quitter SpaceRecall", "Quit SpaceRecall"), #selector(quit), key: "q")
+    }
+
+    /// Every saved profile, those of the present displays first. A profile made for other displays can be
+    /// renamed or deleted, but not restored.
+    private func layoutsMenu(idle: Bool) -> NSMenu {
+        let sub = NSMenu()
+        let here = controller.currentKeys, active = controller.activeProfile?.id
+        let sorted = controller.profiles.sorted {
+            let a = $0.displayKeys == here, b = $1.displayKeys == here
+            return a != b ? a : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        for p in sorted {
+            let screens = p.layout.displays.map(\.alias).joined(separator: ", ")
+            let it = NSMenuItem(title: "\(p.name) — \(screens)", action: nil, keyEquivalent: "")
+            it.state = p.id == active ? .on : .off
+            let actions = NSMenu()
+            let fits = p.displayKeys == here
+            for (title, sel, enabled) in [
+                (tr("Restaurer", "Restore"), #selector(recallProfile(_:)), idle && fits && controller.axTrusted),
+                (tr("Renommer…", "Rename…"), #selector(renameProfile(_:)), idle),
+                (tr("Supprimer…", "Delete…"), #selector(deleteProfile(_:)), idle),
+            ] {
+                add(actions, title, sel, enabled: enabled).representedObject = p.id
+            }
+            if !fits {
+                let why = NSMenuItem(title: tr("Enregistrée pour d’autres écrans", "Saved for other displays"), action: nil, keyEquivalent: "")
+                why.isEnabled = false
+                actions.insertItem(why, at: 0)
+            }
+            it.submenu = actions
+            sub.addItem(it)
+        }
+        if !sorted.isEmpty { sub.addItem(.separator()) }
+        add(sub, tr("Enregistrer sous un nouveau nom…", "Save as New Layout…"), #selector(saveLayoutAs), enabled: idle && controller.axTrusted)
+        return sub
     }
 
     @discardableResult
@@ -118,12 +156,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Actions
 
-    @objc func saveLayout() {
-        controller.saveLayout { layout in
-            guard let layout else { return }
+    @objc func saveLayout() { save(named: nil) }
+
+    @objc func saveLayoutAs() {
+        guard let name = prompt(tr("Nouvelle disposition", "New Layout"),
+                                tr("Elle est enregistrée pour les écrans branchés en ce moment et devient la disposition active de ces écrans.",
+                                   "It is saved for the displays connected right now and becomes the active layout for these displays."),
+                                value: "") else { return }
+        save(named: name)
+    }
+
+    @objc func recallProfile(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        controller.recall(id)
+    }
+
+    @objc func renameProfile(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let p = controller.profiles.first(where: { $0.id == id }),
+              let name = prompt(tr("Renommer la disposition", "Rename Layout"), "", value: p.name) else { return }
+        controller.rename(id, to: name)
+    }
+
+    @objc func deleteProfile(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let p = controller.profiles.first(where: { $0.id == id }) else { return }
+        let a = NSAlert()
+        a.messageText = tr("Supprimer la disposition « \(p.name) » ?", "Delete the layout “\(p.name)”?")
+        a.informativeText = tr("Les fenêtres ne bougent pas. Seul l’enregistrement est supprimé.", "No window moves. Only the saved layout is deleted.")
+        a.addButton(withTitle: tr("Supprimer", "Delete"))
+        a.addButton(withTitle: tr("Annuler", "Cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn { controller.delete(id) }
+    }
+
+    /// Asks for a name. Returns nil when cancelled or left empty.
+    private func prompt(_ title: String, _ text: String, value: String) -> String? {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = value
+        field.placeholderString = tr("Nom", "Name")
+        a.accessoryView = field
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: tr("Annuler", "Cancel"))
+        a.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    private func save(named name: String?) {
+        controller.saveLayout(named: name) { profile in
+            guard let profile else { return }
+            let layout = profile.layout
             let names = layout.displays.map(\.alias).joined(separator: ", ")
-            var text = tr("\(layout.windows.count) fenêtres enregistrées sur \(layout.displays.count) écrans (\(names)).",
-                          "\(layout.windows.count) windows saved on \(layout.displays.count) displays (\(names)).")
+            let nw = layout.windows.count, nd = layout.displays.count
+            var text = tr("\(nw) fenêtre\(nw > 1 ? "s" : "") enregistrée\(nw > 1 ? "s" : "") sur \(nd) écran\(nd > 1 ? "s" : "") (\(names)).",
+                          "\(nw) window\(nw == 1 ? "" : "s") saved on \(nd) display\(nd == 1 ? "" : "s") (\(names)).")
             let byDisplay = Dictionary(grouping: layout.windows, by: \.space.displayKey)
             for d in layout.displays {
                 let ws = byDisplay[d.key] ?? []
@@ -138,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     text += "\n• \(app) \(u.title.map { tr("« \($0.prefix(40)) »", "“\($0.prefix(40))”") } ?? "") — \(u.reason)"
                 }
             }
-            self.alert(tr("Disposition enregistrée", "Layout Saved"), text)
+            self.alert(tr("Disposition « \(profile.name) » enregistrée", "Layout “\(profile.name)” Saved"), text)
         }
     }
 

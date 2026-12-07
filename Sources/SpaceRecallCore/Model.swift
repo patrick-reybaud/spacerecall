@@ -79,13 +79,67 @@ public struct Layout: Codable {
     }
 }
 
+/// A named layout. It belongs to the set of displays it was saved with: it is only offered, and only
+/// restored, when exactly those displays are connected.
 public struct Profile: Codable, Identifiable {
     public var id: UUID
     public var name: String
     public var createdAt: Date
     public var layout: Layout
-    public init(id: UUID = UUID(), name: String, createdAt: Date = Date(), layout: Layout) {
-        self.id = id; self.name = name; self.createdAt = createdAt; self.layout = layout
+    /// Last save or recall. Absent from files written before 0.4.
+    public var lastUsed: Date?
+    public var usedAt: Date { lastUsed ?? createdAt }
+    public var displayKeys: Set<String> { layout.displayKeys }
+    public init(id: UUID = UUID(), name: String, createdAt: Date = Date(), layout: Layout, lastUsed: Date? = nil) {
+        self.id = id; self.name = name; self.createdAt = createdAt; self.layout = layout; self.lastUsed = lastUsed
+    }
+}
+
+/// A display configuration is the set of connected displays. Each one has its own continuous relevé and
+/// its own named profiles, so the laptop alone and the laptop with its monitors never overwrite each other.
+public enum Configs {
+    /// Stable identifier of a set of displays.
+    public static func key(_ displayKeys: Set<String>) -> String { displayKeys.sorted().joined(separator: "|") }
+
+    /// The profile in use for these displays: the one saved or recalled last among those made for exactly this set.
+    public static func activeProfile(in profiles: [Profile], for displayKeys: Set<String>) -> Profile? {
+        profiles.filter { $0.displayKeys == displayKeys }.max { $0.usedAt < $1.usedAt }
+    }
+
+    /// "1 écran", "3 écrans"; then "3 écrans (2)" when the name is taken.
+    public static func defaultName(displayCount n: Int, taken: [String]) -> String {
+        let base = tr("\(n) écran\(n > 1 ? "s" : "")", "\(n) display\(n == 1 ? "" : "s")")
+        return unique(base, taken: taken)
+    }
+
+    public static func unique(_ name: String, taken: [String]) -> String {
+        guard taken.contains(name) else { return name }
+        var i = 2
+        while taken.contains("\(name) (\(i))") { i += 1 }
+        return "\(name) (\(i))"
+    }
+
+    public enum Decision: Equatable {
+        /// Same displays as before the incident: put back what moved.
+        case sameConfig
+        /// Displays are missing and may still be waking up. `seconds` is nil while the displays sleep:
+        /// the next display event runs the check again.
+        case wait(missing: [String], seconds: Double?)
+        /// The set of displays changed for good: switch to the relevé and profiles of the present one.
+        case switchConfig
+    }
+
+    /// What to do once the displays have been stable for a moment after an incident.
+    /// A display that is added switches at once; a display that goes away only after `switchDelay` seconds
+    /// without any display event, because external monitors come back one by one after a wake.
+    public static func decide(pre: Layout?, liveKeys: Set<String>, sinceLastEvent: Double, switchDelay: Double, displaysAsleep: Bool) -> Decision {
+        guard let pre else { return .switchConfig }
+        if pre.displayKeys == liveKeys { return .sameConfig }
+        let missing = pre.displays.filter { !liveKeys.contains($0.key) }.map(\.alias)
+        if missing.isEmpty { return .switchConfig }
+        if displaysAsleep { return .wait(missing: missing, seconds: nil) }
+        if sinceLastEvent < switchDelay { return .wait(missing: missing, seconds: switchDelay - sinceLastEvent) }
+        return .switchConfig
     }
 }
 

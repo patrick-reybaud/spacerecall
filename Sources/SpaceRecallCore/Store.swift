@@ -30,6 +30,9 @@ public final class Store {
     public func remove(_ name: String) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
 
     public static let profiles = "profiles.json"
+    /// Last continuous relevé of each display configuration (`Configs.key` → layout).
+    public static let snapshots = "snapshots.json"
+    /// Single relevé written before 0.4; read once to seed `snapshots`.
     public static let lastReliable = "last-reliable.json"
     public static let undo = "undo.json"
 }

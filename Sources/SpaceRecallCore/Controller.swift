@@ -15,8 +15,12 @@ final class Locked<T>: @unchecked Sendable {
 /// Sleep / reconnection state machine. Lives on the main thread; window-server and AX work
 /// runs on a serial queue so the menu never blocks.
 ///
-///  stable ──(sleep, lock, display change, wake)──▶ incident ──(3 s stable + all profile displays)──▶
+///  stable ──(sleep, lock, display change, wake)──▶ incident ──(3 s stable)──▶
 ///     plan empty → stable · auto on → restoring → stable · auto off → pending (manual restore / ignore)
+///
+/// Each set of connected displays is a configuration with its own continuous relevé and its own named
+/// profiles. When the displays come back as they were, the pre-incident relevé is restored. When the set
+/// changed for good (a monitor unplugged or added), the relevé of the new configuration takes over.
 public final class RecallController {
     public enum Phase: String { case stable, incident, pending, restoring }
 
@@ -34,7 +38,11 @@ public final class RecallController {
 
     public private(set) var phase: Phase = .stable
     public private(set) var profiles: [Profile] = []
-    public var activeProfile: Profile? { profiles.first }
+    /// Keys of the displays of the configuration in use.
+    public private(set) var currentKeys: Set<String> = []
+    /// The profile that "Save Layout" updates and "Restore Now" replays: the last one used for the present displays.
+    public var activeProfile: Profile? { Configs.activeProfile(in: profiles, for: currentKeys) }
+    /// Latest relevé of the configuration in use.
     public private(set) var lastReliable: Layout?
     public private(set) var preIncident: Layout?
     public private(set) var incidentStart: Date?
@@ -57,7 +65,8 @@ public final class RecallController {
         set { pausedBox.set(newValue); journal.log("settings", newValue ? "pause" : tr("reprise", "resume")); notify() }
     }
     public var stabilitySeconds: Double { UserDefaults.standard.object(forKey: "stabilitySeconds") as? Double ?? 3 }
-    public var waitSeconds: Double { UserDefaults.standard.object(forKey: "waitSeconds") as? Double ?? 30 }
+    /// How long a display may stay away, with no display event, before the remaining displays count as a new configuration.
+    public var waitSeconds: Double { UserDefaults.standard.object(forKey: "waitSeconds") as? Double ?? 20 }
     var excludedBundles: Set<String> { Set(UserDefaults.standard.stringArray(forKey: "excludedBundles") ?? []) }
     var aliasOverrides: [String: String] { UserDefaults.standard.dictionary(forKey: "displayAliases") as? [String: String] ?? [:] }
     public var axTrusted: Bool { AXIsProcessTrusted() }
@@ -70,6 +79,9 @@ public final class RecallController {
     private let generation = Locked(0)
     private let pausedBox = Locked(false)
     private var history: [Layout] = []
+    /// Latest relevé of every configuration seen, by `Configs.key`.
+    private var snapshots: [String: Layout] = [:]
+    private var lastEventAt = Date.distantPast
     private var tickTimer: Timer?
     private var checkTimer: Timer?
     private var captureInFlight = false
@@ -91,7 +103,10 @@ public final class RecallController {
     public func start() {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
         profiles = store.load([Profile].self, from: Store.profiles) ?? []
-        lastReliable = store.load(Layout.self, from: Store.lastReliable)
+        snapshots = store.load([String: Layout].self, from: Store.snapshots) ?? [:]
+        if snapshots.isEmpty, let old = store.load(Layout.self, from: Store.lastReliable) { snapshots[Configs.key(old.displayKeys)] = old }
+        currentKeys = Set(Displays.online().map(LiveState.key))
+        lastReliable = snapshots[Configs.key(currentKeys)]
         undoTargets = store.load([WindowSnapshot].self, from: Store.undo) ?? []
         journal.log("app", tr("démarrage — profils=\(profiles.count) relevé=\(lastReliable.map { "\($0.windows.count) fenêtres" } ?? "aucun") AX=\(axTrusted)",
                                "start — profiles=\(profiles.count) snapshot=\(lastReliable.map { "\($0.windows.count) windows" } ?? "none") AX=\(axTrusted)"))
@@ -134,7 +149,7 @@ public final class RecallController {
 
     // MARK: - Observation of the last reliable state
 
-    /// Every 2 s while stable and the profile's displays are all present.
+    /// Every 2 s while stable: the relevé of the configuration in use.
     private func tick() {
         // The process was suspended (sleep, or a wake whose notifications are still queued): what the window
         // server shows now may already be the scrambled state, so it must not become the reference.
@@ -150,25 +165,46 @@ public final class RecallController {
             DispatchQueue.main.async {
                 self.captureInFlight = false
                 guard let live else { return }
-                self.currentDisplays = live.displays.map { d in Capture.aliases(for: live.displays, overrides: self.aliasOverrides)[LiveState.key(of: d)] ?? d.name }
+                self.currentDisplays = self.aliases(of: live)
                 // A capture started before an incident event is discarded: it may already contain displaced windows.
                 guard gen == self.generation.value, self.phase == .stable else { return }
-                if let p = self.activeProfile, !p.layout.displayKeys.isSubset(of: live.displayKeys) {
-                    // Configuration incomplete (e.g. a TCL deliberately unplugged): keep the 3-display state.
-                    self.notify(); return
-                }
-                let layout = Capture.layout(from: live, aliasOverrides: self.aliasOverrides)
-                self.lastReliable = layout
-                self.history.append(layout)
-                if self.history.count > 15 { self.history.removeFirst(self.history.count - 15) }
-                if Date().timeIntervalSince(self.lastPersist) > 15 {
-                    self.store.save(layout, as: Store.lastReliable); self.lastPersist = Date()
-                }
+                if live.displayKeys != self.currentKeys { self.setConfig(live.displayKeys) }
+                self.remember(Capture.layout(from: live, aliasOverrides: self.aliasOverrides))
+                if Date().timeIntervalSince(self.lastPersist) > 15 { self.persistSnapshots() }
                 self.warmCache(live)
                 self.clearResolvedProblems(live)
                 self.notify()
             }
         }
+    }
+
+    /// Makes a set of displays the configuration in use. Its relevé history starts over.
+    private func setConfig(_ keys: Set<String>) {
+        currentKeys = keys
+        history.removeAll()
+        lastReliable = snapshots[Configs.key(keys)]
+    }
+
+    /// Records a relevé of the configuration in use.
+    private func remember(_ layout: Layout) {
+        lastReliable = layout
+        snapshots[Configs.key(layout.displayKeys)] = layout
+        history.append(layout)
+        if history.count > 15 { history.removeFirst(history.count - 15) }
+    }
+
+    private func persistSnapshots() {
+        // Configurations seen only in passing (one monitor of two while plugging in) are not worth keeping forever.
+        if snapshots.count > 8 {
+            for (key, _) in snapshots.sorted(by: { $0.value.takenAt > $1.value.takenAt }).dropFirst(8) { snapshots[key] = nil }
+        }
+        store.save(snapshots, as: Store.snapshots)
+        lastPersist = Date()
+    }
+
+    private func aliases(of live: LiveState) -> [String] {
+        let names = Capture.aliases(for: live.displays, overrides: aliasOverrides)
+        return live.displays.map { names[LiveState.key(of: $0)] ?? $0.name }
     }
 
     /// Background remote-token scans so hidden windows are reachable instantly at restore time.
@@ -232,6 +268,7 @@ public final class RecallController {
     func topologyEvent(_ reason: String) {
         generation.mutate { $0 += 1 }
         let now = Date()
+        lastEventAt = now
         if phase == .stable {
             // Last complete relevé taken strictly before the incident.
             preIncident = history.last(where: { $0.takenAt < now.addingTimeInterval(-0.2) }) ?? lastReliable
@@ -267,18 +304,25 @@ public final class RecallController {
     private func evaluate(_ live: LiveState?, gen: Int) {
         guard phase == .incident, gen == generation.value else { return }  // newer events: another check is armed
         guard let live else { scheduleCheck(after: 2); return }
+        switch Configs.decide(pre: preIncident, liveKeys: live.displayKeys, sinceLastEvent: Date().timeIntervalSince(lastEventAt),
+                              switchDelay: waitSeconds, displaysAsleep: screensAsleep) {
+        case .sameConfig: break
+        case .wait(let missing, let seconds):
+            // The displays may still be waking up: keep the full layout as the reference for now.
+            missingDisplays = missing
+            if !waitTimeoutLogged {
+                waitTimeoutLogged = true
+                journal.log("incident", tr("écrans absents : \(missing.joined(separator: ", ")) — bascule sur les écrans restants s’ils ne reviennent pas",
+                                        "missing displays: \(missing.joined(separator: ", ")) — switching to the remaining displays if they do not come back"))
+            }
+            if let seconds { scheduleCheck(after: seconds + 0.2) }  // else the next display event re-arms the check
+            notify(); return
+        case .switchConfig:
+            switchConfig(to: live)
+        }
+        missingDisplays = []
         guard let pre = preIncident else { journal.log("incident", tr("aucun relevé antérieur — rien à restaurer", "no earlier snapshot — nothing to restore")); endIncident(); return }
         let plan = Planner.plan(pre, live: live, mode: .incident, exclude: excludedBundles)
-        missingDisplays = plan.missingDisplays
-        if !missingDisplays.isEmpty {
-            // Keep the full layout and wait: the next display event re-arms the check.
-            if let t = incidentStart, Date().timeIntervalSince(t) > waitSeconds, !waitTimeoutLogged {
-                waitTimeoutLogged = true
-                journal.log("incident", tr("attente dépassée (\(Int(waitSeconds)) s) — écrans absents : \(missingDisplays.joined(separator: ", ")). Vérification relancée au retour de l’écran.",
-                                        "wait exceeded (\(Int(waitSeconds)) s) — missing displays: \(missingDisplays.joined(separator: ", ")). The check runs again when the display returns."))
-            }
-            notify(); return
-        }
         journal.log("plan", tr("après stabilisation : \(plan.summary)", "after stabilisation: \(plan.summary)"))
         if plan.isEmpty {
             journal.log("incident", tr("configuration rétablie, aucune fenêtre déplacée", "configuration back, no window moved"))
@@ -292,6 +336,19 @@ public final class RecallController {
                                     "\(plan.moves.count) window(s) to put back — waiting for a manual restore"))
             notify()
         }
+    }
+
+    /// The set of displays changed: the reference becomes the last relevé taken with these displays,
+    /// or failing that the profile saved for them. With neither, there is nothing to put back.
+    private func switchConfig(to live: LiveState) {
+        setConfig(live.displayKeys)
+        currentDisplays = aliases(of: live)
+        let profile = activeProfile
+        preIncident = lastReliable ?? profile?.layout
+        let names = currentDisplays.joined(separator: ", ")
+        let source = lastReliable != nil ? tr("dernier relevé de cette configuration", "last snapshot of this configuration")
+            : profile.map { tr("profil « \($0.name) »", "profile “\($0.name)”") } ?? tr("ni relevé ni profil", "no snapshot and no profile")
+        journal.log("config", tr("configuration d’écrans : \(names) — référence : \(source)", "display configuration: \(names) — reference: \(source)"))
     }
 
     private func endIncident() {
@@ -309,38 +366,86 @@ public final class RecallController {
 
     // MARK: - Actions
 
-    /// Manual replay: the pre-incident relevé if an incident is open, else the saved profile. Corrects geometry too.
+    /// True when "Restore Now" has something to replay.
+    public var hasRestoreSource: Bool { preIncident != nil || activeProfile != nil }
+
+    /// What a manual restore replays for the displays present: the pre-incident relevé if an incident is open
+    /// with these displays, the relevé of this configuration if the displays changed meanwhile, else the active profile.
+    private func restoreSource(for keys: Set<String>) -> Layout? {
+        if let pre = preIncident, pre.displayKeys == keys { return pre }
+        if phase != .stable, let snapshot = snapshots[Configs.key(keys)] { return snapshot }
+        return Configs.activeProfile(in: profiles, for: keys)?.layout
+    }
+
+    /// Manual replay of the reference for the present displays. Corrects geometry too.
     public func restoreNow() {
         guard busy == nil, phase != .restoring else { return }
-        guard let source = preIncident ?? activeProfile?.layout else { lastResult = tr("Aucun profil enregistré", "No saved profile"); notify(); return }
-        computePlan(source, mode: .full) { plan in
-            guard let plan else { return }
-            if plan.isEmpty {
-                self.lastResult = "\(Self.time()) — \(plan.summary)"
-                self.lastProblems = plan.issues
-                if self.phase != .stable { self.endIncident() } else { self.notify() }
-            } else {
-                self.execute(plan, source: .manual)
-            }
+        guard hasRestoreSource else { lastResult = tr("Aucun profil pour ces écrans", "No profile for these displays"); notify(); return }
+        computePlan(nil, mode: .full) { self.applyManual($0) }
+    }
+
+    /// Restores a named profile and makes it the active one for its displays.
+    public func recall(_ id: UUID) {
+        guard busy == nil, phase != .restoring, let i = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[i].lastUsed = Date()
+        store.save(profiles, as: Store.profiles)
+        journal.log("profile", tr("rappel du profil « \(profiles[i].name) »", "recalling profile “\(profiles[i].name)”"))
+        computePlan(profiles[i].layout, mode: .full) { self.applyManual($0) }
+    }
+
+    private func applyManual(_ plan: Plan?) {
+        guard let plan else { return }
+        if plan.isEmpty {
+            lastResult = "\(Self.time()) — \(plan.summary)"
+            lastProblems = plan.issues
+            if phase != .stable { endIncident() } else { notify() }
+        } else {
+            execute(plan, source: .manual)
         }
     }
 
     public func preview(_ done: @escaping (Plan?) -> Void) {
-        guard let source = preIncident ?? activeProfile?.layout else { done(nil); return }
-        computePlan(source, mode: .full, done)
+        guard hasRestoreSource else { done(nil); return }
+        computePlan(nil, mode: .full, done)
     }
 
-    private func computePlan(_ layout: Layout, mode: PlanMode, _ done: @escaping (Plan?) -> Void) {
+    /// Plans against a fresh relevé. `layout` nil picks the reference that fits the displays present.
+    private func computePlan(_ layout: Layout?, mode: PlanMode, _ done: @escaping (Plan?) -> Void) {
         busy = tr("Analyse…", "Analysing…"); notify()
         let excluded = excludedBundles
         work.async { [cache] in
             let live = try? Capture.live(cache: cache, excludedBundles: excluded)
-            let plan = live.map { Planner.plan(layout, live: $0, mode: mode, exclude: excluded) }
-            DispatchQueue.main.async { self.busy = nil; self.notify(); done(plan) }
+            DispatchQueue.main.async {
+                self.busy = nil
+                var plan: Plan?
+                if let live, let source = layout ?? self.restoreSource(for: live.displayKeys) {
+                    plan = Planner.plan(source, live: live, mode: mode, exclude: excluded)
+                }
+                self.notify(); done(plan)
+            }
         }
     }
 
-    public func saveLayout(_ done: @escaping (Layout?) -> Void) {
+    public func rename(_ id: UUID, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let i = profiles.firstIndex(where: { $0.id == id }), profiles[i].name != name else { return }
+        journal.log("profile", tr("profil « \(profiles[i].name) » renommé « \(name) »", "profile “\(profiles[i].name)” renamed “\(name)”"))
+        profiles[i].name = Configs.unique(name, taken: profiles.map(\.name))
+        store.save(profiles, as: Store.profiles)
+        notify()
+    }
+
+    public func delete(_ id: UUID) {
+        guard let i = profiles.firstIndex(where: { $0.id == id }) else { return }
+        journal.log("profile", tr("profil « \(profiles[i].name) » supprimé", "profile “\(profiles[i].name)” deleted"))
+        profiles.remove(at: i)
+        store.save(profiles, as: Store.profiles)
+        notify()
+    }
+
+    /// Saves the current arrangement for the displays present. Without a name, the active profile of these
+    /// displays is updated, or a first one is created ("3 écrans"). With a name, a new profile is added.
+    public func saveLayout(named newName: String? = nil, _ done: @escaping (Profile?) -> Void) {
         guard busy == nil else { done(nil); return }
         busy = tr("Enregistrement…", "Saving…"); notify()
         let excluded = excludedBundles
@@ -357,19 +462,29 @@ public final class RecallController {
             live = (try? Capture.live(cache: cache, excludedBundles: excluded)) ?? live
             let layout = Capture.layout(from: live, aliasOverrides: overrides)
             DispatchQueue.main.async {
-                let profile = Profile(name: tr("Disposition principale", "Main layout"), layout: layout)
-                if self.profiles.isEmpty { self.profiles = [profile] } else { self.profiles[0] = profile }
+                let keys = layout.displayKeys, taken = self.profiles.map(\.name), now = Date()
+                let name = newName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let profile: Profile
+                if name.isEmpty, let i = self.profiles.firstIndex(where: { $0.id == Configs.activeProfile(in: self.profiles, for: keys)?.id }) {
+                    self.profiles[i].layout = layout
+                    self.profiles[i].lastUsed = now
+                    profile = self.profiles[i]
+                } else {
+                    profile = Profile(name: name.isEmpty ? Configs.defaultName(displayCount: layout.displays.count, taken: taken) : Configs.unique(name, taken: taken),
+                                      createdAt: now, layout: layout, lastUsed: now)
+                    self.profiles.append(profile)
+                }
                 self.store.save(self.profiles, as: Store.profiles)
-                self.lastReliable = layout
-                self.history.append(layout)
-                self.store.save(layout, as: Store.lastReliable)
+                if keys != self.currentKeys { self.setConfig(keys) }
+                self.remember(layout)
+                self.persistSnapshots()
                 self.lastProblems = []  // the current arrangement is now the reference
-                journal.log("save", tr("profil enregistré : \(layout.windows.count) fenêtres, \(layout.unlocated.count) non localisées, écrans \(layout.displays.map(\.alias).joined(separator: ", "))",
-                                       "profile saved: \(layout.windows.count) windows, \(layout.unlocated.count) not located, displays \(layout.displays.map(\.alias).joined(separator: ", "))"))
+                journal.log("save", tr("profil « \(profile.name) » enregistré : \(layout.windows.count) fenêtres, \(layout.unlocated.count) non localisées, écrans \(layout.displays.map(\.alias).joined(separator: ", "))",
+                                       "profile “\(profile.name)” saved: \(layout.windows.count) windows, \(layout.unlocated.count) not located, displays \(layout.displays.map(\.alias).joined(separator: ", "))"))
                 for u in layout.unlocated { journal.log("save", tr("  non localisée \(u.bundleID) \(journal.mask(u.title)) : \(u.reason)", "  not located \(u.bundleID) \(journal.mask(u.title)): \(u.reason)")) }
                 self.busy = nil
                 self.notify()
-                done(layout)
+                done(profile)
             }
         }
     }
@@ -476,9 +591,10 @@ public final class RecallController {
             }
         }
         if let p = activeProfile {
-            details.append(tr("Profil : \(p.layout.windows.count) fenêtres", "Profile: \(p.layout.windows.count) windows") + " · \(p.layout.displays.map(\.alias).joined(separator: ", "))")
+            let n = p.layout.windows.count
+            details.append(tr("Profil « \(p.name) » : \(n) fenêtre\(n > 1 ? "s" : "")", "Profile “\(p.name)”: \(n) window\(n == 1 ? "" : "s")"))
         } else {
-            details.append(tr("Aucun profil enregistré", "No saved profile"))
+            details.append(profiles.isEmpty ? tr("Aucun profil enregistré", "No saved profile") : tr("Aucun profil pour ces écrans", "No profile for these displays"))
         }
         if !currentDisplays.isEmpty { details.append(tr("Écrans présents : ", "Displays present: ") + currentDisplays.joined(separator: ", ")) }
         if let r = lastResult { details.append(tr("Dernière restauration : ", "Last restore: ") + r) }
